@@ -237,6 +237,7 @@ static int i2cdev_check_addr(struct i2c_adapter *adapter, unsigned int addr)
 	return result;
 }
 
+static __u16 t6290e_ddr4_i2c_addr = 0; //rdwr_arg.msgs[].addr
 static noinline int i2cdev_ioctl_rdwr(struct i2c_client *client,
 		unsigned long arg)
 {
@@ -249,7 +250,11 @@ static noinline int i2cdev_ioctl_rdwr(struct i2c_client *client,
 			   (struct i2c_rdwr_ioctl_data __user *)arg,
 			   sizeof(rdwr_arg)))
 		return -EFAULT;
-
+	if (t6290e_ddr4_i2c_addr & (rdwr_arg.msgs[0].addr == 0x51))
+	{
+		rdwr_arg.msgs[0].addr = t6290e_ddr4_i2c_addr;
+		rdwr_arg.msgs[1].addr = t6290e_ddr4_i2c_addr;
+	}
 	/* Put an arbitrary limit on the number of messages that can
 	 * be sent at once */
 	if (rdwr_arg.nmsgs > I2C_RDWR_IOCTL_MAX_MSGS)
@@ -485,7 +490,21 @@ static int i2cdev_open(struct inode *inode, struct file *file)
 	unsigned int minor = iminor(inode);
 	struct i2c_client *client;
 	struct i2c_adapter *adap;
-
+	switch (minor)
+	{
+	case 5:
+		minor = 0;
+		t6290e_ddr4_i2c_addr = 0x51;
+		break;
+	case 6:
+		minor = 0;
+		t6290e_ddr4_i2c_addr = 0x53;
+		break;
+	default:
+		printk("%s-%s()-line:%d--minor:%d", __FILE__, __func__, __LINE__, minor);
+		t6290e_ddr4_i2c_addr = 0;
+		break;
+	}
 	adap = i2c_get_adapter(minor);
 	if (!adap)
 		return -ENODEV;
