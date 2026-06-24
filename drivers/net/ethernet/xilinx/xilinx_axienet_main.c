@@ -222,6 +222,27 @@ static struct xxvenet_option xxvenet_options[] = {
 	{}
 };
 
+static struct xxvenet_option leth_options[] = {
+	{ /* Turn on FCS stripping on receive packets */
+		.opt = XAE_OPTION_FCS_STRIP,
+		.reg = LETH_RCW1_OFFSET,
+		.m_or = LETH_RCW1_FCS_MASK,
+	}, { /* Turn on FCS insertion on transmit packets */
+		.opt = XAE_OPTION_FCS_INSERT,
+		.reg = LETH_TC_OFFSET,
+		.m_or = LETH_TC_FCS_MASK,
+	}, { /* Enable transmitter */
+		.opt = XAE_OPTION_TXEN,
+		.reg = LETH_TC_OFFSET,
+		.m_or = LETH_TC_TX_MASK,
+	}, { /* Enable receiver */
+		.opt = XAE_OPTION_RXEN,
+		.reg = LETH_RCW1_OFFSET,
+		.m_or = LETH_RCW1_RX_MASK,
+	},
+	{}
+};
+
 /**
  * axienet_dma_in32 - Memory mapped Axi DMA register read
  * @q:		Pointer to DMA queue structure
@@ -827,6 +848,34 @@ static void xxvenet_setoptions(struct net_device *ndev, u32 options)
 	lp->options |= options;
 }
 
+static void leth_setoptions(struct net_device *ndev, u32 options)
+{
+	int reg;
+	struct axienet_local *lp = netdev_priv(ndev);
+	struct xxvenet_option *tp = &leth_options[0];
+
+	while (tp->opt) {
+		reg = ((axienet_ior(lp, tp->reg)) & ~(tp->m_or));
+		if (options & tp->opt)
+			reg |= tp->m_or;
+		axienet_iow(lp, tp->reg, reg);
+		tp++;
+	}
+
+	lp->options |= options;
+}
+
+static bool axienet_is_xxv_or_leth(struct axienet_local *lp)
+{
+	return lp->axienet_config->mactype == XAXIENET_10G_25G ||
+	       lp->axienet_config->mactype == XAXIENET_L_ETHERNET;
+}
+
+static bool axienet_is_leth(struct axienet_local *lp)
+{
+	return lp->axienet_config->mactype == XAXIENET_L_ETHERNET;
+}
+
 static void __axienet_device_reset(struct axienet_dma_q *q, off_t offset)
 {
 	u32 timeout;
@@ -876,6 +925,15 @@ static void axienet_device_reset(struct net_device *ndev)
 		val = axienet_ior(lp, XXV_GT_RESET_OFFSET);
 		val &= ~XXV_GT_RESET_MASK;
 		axienet_iow(lp, XXV_GT_RESET_OFFSET, val);
+	} else if (axienet_is_leth(lp)) {
+		/* Reset the 40G/50G Ethernet Subsystem GT path. */
+		val = axienet_ior(lp, LETH_GT_RESET_OFFSET);
+		val |= LETH_GT_RESET_ALL_MASK;
+		axienet_iow(lp, LETH_GT_RESET_OFFSET, val);
+		mdelay(1);
+		val = axienet_ior(lp, LETH_GT_RESET_OFFSET);
+		val &= ~LETH_GT_RESET_ALL_MASK;
+		axienet_iow(lp, LETH_GT_RESET_OFFSET, val);
 	}
 
 	if (!lp->is_tsn || lp->temac_no == XAE_TEMAC1) {
@@ -889,7 +947,7 @@ static void axienet_device_reset(struct net_device *ndev)
 	}
 
 	lp->max_frm_size = XAE_MAX_VLAN_FRAME_SIZE;
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G) {
+	if (!axienet_is_xxv_or_leth(lp)) {
 		lp->options |= XAE_OPTION_VLAN;
 		lp->options &= (~XAE_OPTION_JUMBO);
 	}
@@ -898,7 +956,7 @@ static void axienet_device_reset(struct net_device *ndev)
 		lp->max_frm_size = ndev->mtu + VLAN_ETH_HLEN +
 					XAE_TRL_SIZE;
 		if (lp->max_frm_size <= lp->rxmem &&
-		    (lp->axienet_config->mactype != XAXIENET_10G_25G))
+		    !axienet_is_xxv_or_leth(lp))
 			lp->options |= XAE_OPTION_JUMBO;
 	}
 
@@ -909,7 +967,7 @@ static void axienet_device_reset(struct net_device *ndev)
 		}
 	}
 
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G) {
+	if (!axienet_is_xxv_or_leth(lp)) {
 		axienet_status = axienet_ior(lp, XAE_RCW1_OFFSET);
 		axienet_status &= ~XAE_RCW1_RX_MASK;
 		axienet_iow(lp, XAE_RCW1_OFFSET, axienet_status);
@@ -928,15 +986,32 @@ static void axienet_device_reset(struct net_device *ndev)
 				   __func__);
 			netdev_err(ndev, "Got Set cross check the ref clock");
 			netdev_err(ndev, "Configuration for the mac");
-		}
-#ifdef CONFIG_XILINX_AXI_EMAC_HWTSTAMP
-		if (!lp->is_tsn) {
+			}
+	#ifdef CONFIG_XILINX_AXI_EMAC_HWTSTAMP
+			if (!lp->is_tsn) {
 			axienet_rxts_iow(lp, XAXIFIFO_TXTS_RDFR,
 					 XAXIFIFO_TXTS_RESET_MASK);
 			axienet_rxts_iow(lp, XAXIFIFO_TXTS_SRR,
 					 XAXIFIFO_TXTS_RESET_MASK);
 		}
-#endif
+	#endif
+		} else if (axienet_is_leth(lp)) {
+			u32 rx_status, block_lock, lane_sync;
+
+			err = readl_poll_timeout(lp->regs + LETH_STAT_RX_BLKLCK_OFFSET,
+						 block_lock,
+						 ((block_lock & LETH_RX_BLKLCK_MASK) ==
+						  LETH_RX_ALL_LANES_MASK),
+						 10, DELAY_OF_ONE_MILLISEC);
+			rx_status = axienet_ior(lp, LETH_STAT_RX_STATUS_OFFSET);
+			lane_sync = axienet_ior(lp, LETH_STAT_RX_LSYNC_OFFSET);
+			if (err ||
+			    ((lane_sync & LETH_RX_LSYNC_MASK) != LETH_RX_ALL_LANES_MASK) ||
+			    !(rx_status & LETH_RX_ALIGNED_MASK)) {
+				netdev_err(ndev,
+					   "%s: l_ethernet link not aligned: block_lock=0x%x lane_sync=0x%x rx_status=0x%x\n",
+					   __func__, block_lock, lane_sync, rx_status);
+			}
 	}
 
 	if ((lp->axienet_config->mactype == XAXIENET_1G) &&
@@ -949,7 +1024,7 @@ static void axienet_device_reset(struct net_device *ndev)
 		axienet_iow(lp, XAE_IE_OFFSET, XAE_INT_RECV_ERROR_MASK);
 	}
 
-	if (lp->axienet_config->mactype == XAXIENET_10G_25G) {
+	if (axienet_is_xxv_or_leth(lp)) {
 		lp->options |= XAE_OPTION_FCS_STRIP;
 		lp->options |= XAE_OPTION_FCS_INSERT;
 	} else {
@@ -1086,13 +1161,13 @@ static void axienet_tx_hwtstamp(struct axienet_local *lp,
 		}
 	}
 
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G)
+	if (!axienet_is_xxv_or_leth(lp))
 		val = axienet_txts_ior(lp, XAXIFIFO_TXTS_RXFD);
 
 	time64 = sec * NS_PER_SEC + nsec;
 	memset(shhwtstamps, 0, sizeof(struct skb_shared_hwtstamps));
 	shhwtstamps->hwtstamp = ns_to_ktime(time64);
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G)
+	if (!axienet_is_xxv_or_leth(lp))
 		skb_pull((struct sk_buff *)cur_p->ptp_tx_skb,
 			 AXIENET_TS_HEADER_LEN);
 
@@ -1503,8 +1578,7 @@ static int axienet_start_xmit(struct sk_buff *skb, struct net_device *ndev)
 	 * of size less than 64 bytes we need to append data
 	 * to make packet length greater than or equal to 64
 	 */
-	if (skb->len < XXV_MAC_MIN_PKT_LEN &&
-	    (lp->axienet_config->mactype == XAXIENET_10G_25G))
+	if (skb->len < XXV_MAC_MIN_PKT_LEN && axienet_is_xxv_or_leth(lp))
 		pad = XXV_MAC_MIN_PKT_LEN - skb->len;
 
 	if (skb->ip_summed == CHECKSUM_PARTIAL && !lp->eth_hasnobuf &&
@@ -1670,8 +1744,7 @@ static int axienet_recv(struct net_device *ndev, int budget,
 #ifdef CONFIG_XILINX_AXI_EMAC_HWTSTAMP
 	if (!lp->is_tsn) {
 		if ((lp->tstamp_config.rx_filter == HWTSTAMP_FILTER_ALL ||
-		     lp->eth_hasptp) && (lp->axienet_config->mactype !=
-		     XAXIENET_10G_25G)) {
+		     lp->eth_hasptp) && !axienet_is_xxv_or_leth(lp)) {
 			u32 sec, nsec;
 			u64 time64;
 			struct skb_shared_hwtstamps *shhwtstamps;
@@ -2223,7 +2296,7 @@ static int axienet_open(struct net_device *ndev)
 
 	dev_dbg(&ndev->dev, "axienet_open()\n");
 
-	if (lp->axienet_config->mactype == XAXIENET_10G_25G)
+	if (axienet_is_xxv_or_leth(lp))
 		axienet_device_reset(ndev);
 	else
 		ret = axienet_mii_init(ndev);
@@ -2595,7 +2668,7 @@ static int axienet_set_timestamp_mode(struct axienet_local *lp,
 		return -ERANGE;
 	}
 
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G)
+	if (!axienet_is_xxv_or_leth(lp))
 		axienet_iow(lp, XAE_TC_OFFSET, regval);
 
 	/* Read the current value in the MAC RX RCW1 register */
@@ -2611,7 +2684,7 @@ static int axienet_set_timestamp_mode(struct axienet_local *lp,
 		regval |= XAE_RCW1_INBAND1588_MASK;
 	}
 
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G)
+	if (!axienet_is_xxv_or_leth(lp))
 		axienet_iow(lp, XAE_RCW1_OFFSET, regval);
 
 	return 0;
@@ -3083,7 +3156,7 @@ static void __maybe_unused axienet_mcdma_err_handler(unsigned long data)
 	lp->axienet_config->setoptions(ndev, lp->options &
 				       ~(XAE_OPTION_TXEN | XAE_OPTION_RXEN));
 
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G) {
+	if (!axienet_is_xxv_or_leth(lp)) {
 		mdio_mcreg = axienet_ior(lp, XAE_MDIO_MC_OFFSET);
 		axienet_mdio_wait_until_ready(lp);
 		/* Disable the MDIO interface till Axi Ethernet Reset is
@@ -3098,7 +3171,7 @@ static void __maybe_unused axienet_mcdma_err_handler(unsigned long data)
 
 	__axienet_device_reset(q, XAXIDMA_TX_CR_OFFSET);
 
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G) {
+	if (!axienet_is_xxv_or_leth(lp)) {
 		axienet_iow(lp, XAE_MDIO_MC_OFFSET, mdio_mcreg);
 		axienet_mdio_wait_until_ready(lp);
 	}
@@ -3201,7 +3274,7 @@ static void __maybe_unused axienet_mcdma_err_handler(unsigned long data)
 	chan_en |= (1 << (q->chan_id - 1));
 	axienet_dma_out32(q, XMCDMA_CHEN_OFFSET, chan_en);
 
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G) {
+	if (!axienet_is_xxv_or_leth(lp)) {
 		axienet_status = axienet_ior(lp, XAE_RCW1_OFFSET);
 		axienet_status &= ~XAE_RCW1_RX_MASK;
 		axienet_iow(lp, XAE_RCW1_OFFSET, axienet_status);
@@ -3213,7 +3286,7 @@ static void __maybe_unused axienet_mcdma_err_handler(unsigned long data)
 			axienet_iow(lp, XAE_IS_OFFSET, XAE_INT_RXRJECT_MASK);
 	}
 
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G)
+	if (!axienet_is_xxv_or_leth(lp))
 		axienet_iow(lp, XAE_FCC_OFFSET, XAE_FCC_FCRX_MASK);
 
 	lp->axienet_config->setoptions(ndev, lp->options &
@@ -3243,7 +3316,7 @@ static void __maybe_unused axienet_dma_err_handler(unsigned long data)
 	lp->axienet_config->setoptions(ndev, lp->options &
 				       ~(XAE_OPTION_TXEN | XAE_OPTION_RXEN));
 
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G) {
+	if (!axienet_is_xxv_or_leth(lp)) {
 		mdio_mcreg = axienet_ior(lp, XAE_MDIO_MC_OFFSET);
 		axienet_mdio_wait_until_ready(lp);
 		/* Disable the MDIO interface till Axi Ethernet Reset is
@@ -3259,7 +3332,7 @@ static void __maybe_unused axienet_dma_err_handler(unsigned long data)
 	__axienet_device_reset(q, XAXIDMA_TX_CR_OFFSET);
 	__axienet_device_reset(q, XAXIDMA_RX_CR_OFFSET);
 
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G) {
+	if (!axienet_is_xxv_or_leth(lp)) {
 		axienet_iow(lp, XAE_MDIO_MC_OFFSET, mdio_mcreg);
 		axienet_mdio_wait_until_ready(lp);
 	}
@@ -3344,7 +3417,7 @@ static void __maybe_unused axienet_dma_err_handler(unsigned long data)
 	axienet_dma_out32(q, XAXIDMA_TX_CR_OFFSET,
 			  cr | XAXIDMA_CR_RUNSTOP_MASK);
 
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G) {
+	if (!axienet_is_xxv_or_leth(lp)) {
 		axienet_status = axienet_ior(lp, XAE_RCW1_OFFSET);
 		axienet_status &= ~XAE_RCW1_RX_MASK;
 		axienet_iow(lp, XAE_RCW1_OFFSET, axienet_status);
@@ -3356,7 +3429,7 @@ static void __maybe_unused axienet_dma_err_handler(unsigned long data)
 			axienet_iow(lp, XAE_IS_OFFSET, XAE_INT_RXRJECT_MASK);
 	}
 
-	if (lp->axienet_config->mactype != XAXIENET_10G_25G)
+	if (!axienet_is_xxv_or_leth(lp))
 		axienet_iow(lp, XAE_FCC_OFFSET, XAE_FCC_FCRX_MASK);
 
 	lp->axienet_config->setoptions(ndev, lp->options &
@@ -3553,6 +3626,12 @@ static const struct axienet_config axienet_10g25g_config = {
 	.tx_ptplen = XXV_TX_PTP_LEN,
 };
 
+static const struct axienet_config axienet_l_ethernet_config = {
+	.mactype = XAXIENET_L_ETHERNET,
+	.setoptions = leth_setoptions,
+	.tx_ptplen = 0,
+};
+
 static const struct axienet_config axienet_usxgmii_config = {
 	.mactype = XAXIENET_10G_25G,
 	.setoptions = xxvenet_setoptions,
@@ -3569,6 +3648,8 @@ static const struct of_device_id axienet_of_match[] = {
 	{ .compatible = "xlnx,ten-gig-eth-mac", .data = &axienet_10g_config},
 	{ .compatible = "xlnx,xxv-ethernet-1.0",
 						.data = &axienet_10g25g_config},
+	{ .compatible = "xlnx,l-ethernet",
+						.data = &axienet_l_ethernet_config},
 	{ .compatible = "xlnx,tsn-ethernet-1.00.a", .data = &axienet_1g_config},
 	{ .compatible = "xlnx,xxv-usxgmii-ethernet-1.0",
 					.data = &axienet_usxgmii_config},

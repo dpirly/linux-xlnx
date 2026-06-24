@@ -393,6 +393,32 @@
 #define XXV_TICKREG_STATEN_MASK BIT(0)
 #define XXV_MAC_MIN_PKT_LEN	64
 
+/* 40G/50G Ethernet Subsystem (l_ethernet) register definitions */
+#define LETH_GT_RESET_OFFSET		0x00000000
+#define LETH_RESET_OFFSET		0x00000004
+#define LETH_TC_OFFSET			0x0000000C
+#define LETH_RCW1_OFFSET		0x00000014
+#define LETH_RX_MTU_OFFSET		0x00000018
+#define LETH_STAT_RX_STATUS_OFFSET	0x00000404
+#define LETH_STAT_RX_BLKLCK_OFFSET	0x0000040C
+#define LETH_STAT_RX_LSYNC_OFFSET	0x00000410
+
+#define LETH_GT_RESET_ALL_MASK		BIT(0)
+#define LETH_TC_TX_MASK			BIT(0)
+#define LETH_TC_FCS_MASK		BIT(1)
+#define LETH_RCW1_RX_MASK		BIT(0)
+#define LETH_RCW1_FCS_MASK		BIT(1)
+#define LETH_RCW1_CHECK_SFD_MASK	BIT(4)
+#define LETH_RCW1_CHECK_PREAMBLE_MASK	BIT(5)
+#define LETH_RX_MTU_MIN_MASK		GENMASK(7, 0)
+#define LETH_RX_MTU_MAX_MASK		GENMASK(30, 16)
+#define LETH_RX_MTU_MAX_SHIFT		16
+#define LETH_RX_ALIGNED_MASK		BIT(1)
+#define LETH_RX_FAULT_MASK		(BIT(5) | BIT(6) | BIT(7) | BIT(8))
+#define LETH_RX_BLKLCK_MASK		GENMASK(3, 0)
+#define LETH_RX_LSYNC_MASK		GENMASK(3, 0)
+#define LETH_RX_ALL_LANES_MASK		0xF
+
 /* USXGMII Register Mask Definitions  */
 #define USXGMII_AN_EN		BIT(5)
 #define USXGMII_AN_RESET	BIT(6)
@@ -814,6 +840,7 @@ struct axienet_dma_q {
  * @XAXIENET_2_5G:	 IP type is 2.5G MAC.
  * @XAXIENET_LEGACY_10G: IP type is legacy 10G MAC.
  * @XAXIENET_10G_25G:	 IP type is 10G/25G MAC(XXV MAC).
+ * @XAXIENET_L_ETHERNET: IP type is 40G/50G Ethernet Subsystem.
  *
  */
 enum axienet_ip_type {
@@ -821,6 +848,7 @@ enum axienet_ip_type {
 	XAXIENET_2_5G,
 	XAXIENET_LEGACY_10G,
 	XAXIENET_10G_25G,
+	XAXIENET_L_ETHERNET,
 };
 
 struct axienet_config {
