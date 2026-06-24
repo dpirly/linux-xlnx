@@ -3640,6 +3640,10 @@ static const struct axienet_config axienet_usxgmii_config = {
 
 /* Match table for of_platform binding */
 static const struct of_device_id axienet_of_match[] = {
+#ifdef CONFIG_T6290E_L_AXIENET_TEST_MODULE
+	{ .compatible = "xlnx,l-ethernet",
+						.data = &axienet_l_ethernet_config},
+#else
 	{ .compatible = "xlnx,axi-ethernet-1.00.a", .data = &axienet_1g_config},
 	{ .compatible = "xlnx,axi-ethernet-1.01.a", .data = &axienet_1g_config},
 	{ .compatible = "xlnx,axi-ethernet-2.01.a", .data = &axienet_1g_config},
@@ -3653,6 +3657,7 @@ static const struct of_device_id axienet_of_match[] = {
 	{ .compatible = "xlnx,tsn-ethernet-1.00.a", .data = &axienet_1g_config},
 	{ .compatible = "xlnx,xxv-usxgmii-ethernet-1.0",
 					.data = &axienet_usxgmii_config},
+#endif
 	{},
 };
 
@@ -4300,13 +4305,13 @@ static struct platform_driver axienet_driver = {
 	.probe = axienet_probe,
 	.remove = axienet_remove,
 	.driver = {
-		 .name = "xilinx_axienet",
+		 .name = "t6290e_l_axienet",
 		 .of_match_table = axienet_of_match,
 	},
 };
 
 module_platform_driver(axienet_driver);
 
-MODULE_DESCRIPTION("Xilinx Axi Ethernet driver");
+MODULE_DESCRIPTION("t6290e temporary l_ethernet axienet driver");
 MODULE_AUTHOR("Xilinx");
 MODULE_LICENSE("GPL");
