@@ -926,14 +926,17 @@ static void axienet_device_reset(struct net_device *ndev)
 		val &= ~XXV_GT_RESET_MASK;
 		axienet_iow(lp, XXV_GT_RESET_OFFSET, val);
 	} else if (axienet_is_leth(lp)) {
-		/* Reset the 40G/50G Ethernet Subsystem GT path. */
+		/* Reset the 40G/50G Ethernet Subsystem GT and MAC paths. */
+		axienet_iow(lp, LETH_RESET_OFFSET, LETH_RESET_MASK);
 		val = axienet_ior(lp, LETH_GT_RESET_OFFSET);
-		val |= LETH_GT_RESET_ALL_MASK;
+		val |= LETH_GT_RESET_MASK;
 		axienet_iow(lp, LETH_GT_RESET_OFFSET, val);
 		mdelay(1);
 		val = axienet_ior(lp, LETH_GT_RESET_OFFSET);
-		val &= ~LETH_GT_RESET_ALL_MASK;
+		val &= ~LETH_GT_RESET_MASK;
 		axienet_iow(lp, LETH_GT_RESET_OFFSET, val);
+		axienet_iow(lp, LETH_RESET_OFFSET, 0);
+		mdelay(5);
 	}
 
 	if (!lp->is_tsn || lp->temac_no == XAE_TEMAC1) {
@@ -1574,12 +1577,16 @@ static int axienet_start_xmit(struct sk_buff *skb, struct net_device *ndev)
 		}
 	}
 #endif
-	/* Work around for XXV MAC as MAC will drop the packets
-	 * of size less than 64 bytes we need to append data
-	 * to make packet length greater than or equal to 64
+	/* Work around for XXV/l_ethernet MACs as they drop packets smaller
+	 * than the minimum Ethernet frame length. Pad the skb before DMA
+	 * mapping so the mapped buffer and descriptor length match.
 	 */
-	if (skb->len < XXV_MAC_MIN_PKT_LEN && axienet_is_xxv_or_leth(lp))
-		pad = XXV_MAC_MIN_PKT_LEN - skb->len;
+	if (skb->len < XXV_MAC_MIN_PKT_LEN && axienet_is_xxv_or_leth(lp)) {
+		if (skb_put_padto(skb, XXV_MAC_MIN_PKT_LEN)) {
+			spin_unlock_irqrestore(&q->tx_lock, flags);
+			return NETDEV_TX_OK;
+		}
+	}
 
 	if (skb->ip_summed == CHECKSUM_PARTIAL && !lp->eth_hasnobuf &&
 	    (lp->axienet_config->mactype == XAXIENET_1G)) {
