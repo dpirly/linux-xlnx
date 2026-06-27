@@ -14,8 +14,8 @@ obj-$(CONFIG_XILINX_TSN_CB) += xilinx_tsn_cb.o
 obj-$(CONFIG_XILINX_TSN_SWITCH) += xilinx_tsn_switch.o
 xilinx_emac-objs := xilinx_axienet_main.o xilinx_axienet_mdio.o
 obj-$(CONFIG_XILINX_AXI_EMAC) += xilinx_emac.o
-t6290e_l_axienet-objs := xilinx_axienet_main.o xilinx_axienet_mdio.o
-obj-m += t6290e_l_axienet.o
-ccflags-y += -DKBUILD_MODNAME=\"t6290e_l_axienet\"
-ccflags-y += -DCONFIG_T6290E_L_AXIENET_TEST_MODULE
+t6290_l_axienet-objs := xilinx_axienet_main.o xilinx_axienet_mdio.o
+obj-m += t6290_l_axienet.o
+ccflags-y += -DKBUILD_MODNAME=\"t6290_l_axienet\"
+ccflags-y += -DCONFIG_T6290_L_AXIENET_TEST_MODULE
 obj-$(CONFIG_XILINX_TSN_QBR) += xilinx_tsn_preemption.o

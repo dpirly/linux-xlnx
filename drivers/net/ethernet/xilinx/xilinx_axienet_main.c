@@ -62,6 +62,7 @@
 #define AXIENET_TS_HEADER_LEN	8
 #define XXVENET_TS_HEADER_LEN	4
 #define NS_PER_SEC              1000000000ULL /* Nanoseconds per second */
+#define T6290_MAX_MTU		10240
 
 #define XAE_NUM_QUEUES(lp)	((lp)->num_queues)
 #define for_each_dma_queue(lp, var) \
@@ -955,7 +956,7 @@ static void axienet_device_reset(struct net_device *ndev)
 		lp->options &= (~XAE_OPTION_JUMBO);
 	}
 
-	if ((ndev->mtu > XAE_MTU) && (ndev->mtu <= XAE_JUMBO_MTU)) {
+	if ((ndev->mtu > XAE_MTU) && (ndev->mtu <= ndev->max_mtu)) {
 		lp->max_frm_size = ndev->mtu + VLAN_ETH_HLEN +
 					XAE_TRL_SIZE;
 		if (lp->max_frm_size <= lp->rxmem &&
@@ -998,24 +999,7 @@ static void axienet_device_reset(struct net_device *ndev)
 					 XAXIFIFO_TXTS_RESET_MASK);
 		}
 	#endif
-		} else if (axienet_is_leth(lp)) {
-			u32 rx_status, block_lock, lane_sync;
-
-			err = readl_poll_timeout(lp->regs + LETH_STAT_RX_BLKLCK_OFFSET,
-						 block_lock,
-						 ((block_lock & LETH_RX_BLKLCK_MASK) ==
-						  LETH_RX_ALL_LANES_MASK),
-						 10, DELAY_OF_ONE_MILLISEC);
-			rx_status = axienet_ior(lp, LETH_STAT_RX_STATUS_OFFSET);
-			lane_sync = axienet_ior(lp, LETH_STAT_RX_LSYNC_OFFSET);
-			if (err ||
-			    ((lane_sync & LETH_RX_LSYNC_MASK) != LETH_RX_ALL_LANES_MASK) ||
-			    !(rx_status & LETH_RX_ALIGNED_MASK)) {
-				netdev_err(ndev,
-					   "%s: l_ethernet link not aligned: block_lock=0x%x lane_sync=0x%x rx_status=0x%x\n",
-					   __func__, block_lock, lane_sync, rx_status);
-			}
-	}
+		}
 
 	if ((lp->axienet_config->mactype == XAXIENET_1G) &&
 	    !lp->eth_hasnobuf) {
@@ -1747,6 +1731,18 @@ static int axienet_recv(struct net_device *ndev, int budget,
 				 lp->max_frm_size,
 				 DMA_FROM_DEVICE);
 
+		if (unlikely(length > skb_tailroom(skb))) {
+			if (net_ratelimit())
+				netdev_warn(ndev,
+					    "drop oversized RX frame: dma_len=%u skb_tailroom=%u max_frm_size=%u mtu=%u\n",
+					    length, skb_tailroom(skb),
+					    lp->max_frm_size, ndev->mtu);
+			ndev->stats.rx_length_errors++;
+			ndev->stats.rx_errors++;
+			dev_kfree_skb_any(skb);
+			goto refill_rx_bd;
+		}
+
 		skb_put(skb, length);
 #ifdef CONFIG_XILINX_AXI_EMAC_HWTSTAMP
 	if (!lp->is_tsn) {
@@ -1807,6 +1803,7 @@ static int axienet_recv(struct net_device *ndev, int budget,
 		size += length;
 		packets++;
 
+refill_rx_bd:
 		new_skb = netdev_alloc_skb(ndev, lp->max_frm_size);
 		if (!new_skb) {
 			dev_err(lp->dev, "No memory for new_skb\n\r");
@@ -2586,6 +2583,9 @@ static int axienet_change_mtu(struct net_device *ndev, int new_mtu)
 
 	if (netif_running(ndev))
 		return -EBUSY;
+
+	if (new_mtu > ndev->max_mtu)
+		return -EINVAL;
 
 	if ((new_mtu + VLAN_ETH_HLEN +
 		XAE_TRL_SIZE) > lp->rxmem)
@@ -3647,7 +3647,7 @@ static const struct axienet_config axienet_usxgmii_config = {
 
 /* Match table for of_platform binding */
 static const struct of_device_id axienet_of_match[] = {
-#ifdef CONFIG_T6290E_L_AXIENET_TEST_MODULE
+#ifdef CONFIG_T6290_L_AXIENET_TEST_MODULE
 	{ .compatible = "xlnx,l-ethernet",
 						.data = &axienet_l_ethernet_config},
 #else
@@ -3975,9 +3975,9 @@ static int axienet_probe(struct platform_device *pdev)
 	ndev->netdev_ops = &axienet_netdev_ops;
 	ndev->ethtool_ops = &axienet_ethtool_ops;
 
-	/* MTU range: 64 - 9000 */
+	/* MTU range: 64 - hardware RX memory constrained jumbo limit */
 	ndev->min_mtu = 64;
-	ndev->max_mtu = XAE_JUMBO_MTU;
+	ndev->max_mtu = T6290_MAX_MTU;
 
 	lp = netdev_priv(ndev);
 	lp->ndev = ndev;
@@ -4063,6 +4063,14 @@ static int axienet_probe(struct platform_device *pdev)
 	 * the device-tree and accordingly set flags.
 	 */
 	of_property_read_u32(pdev->dev.of_node, "xlnx,rxmem", &lp->rxmem);
+	if (lp->rxmem > VLAN_ETH_HLEN + XAE_TRL_SIZE) {
+		u32 rxmem_mtu = lp->rxmem - VLAN_ETH_HLEN - XAE_TRL_SIZE;
+
+		if (ndev->max_mtu > rxmem_mtu)
+			ndev->max_mtu = rxmem_mtu;
+	} else {
+		ndev->max_mtu = XAE_MTU;
+	}
 
 	/* The phy_mode is optional but when it is not specified it should not
 	 *  be a value that alters the driver behavior so set it to an invalid
@@ -4312,13 +4320,13 @@ static struct platform_driver axienet_driver = {
 	.probe = axienet_probe,
 	.remove = axienet_remove,
 	.driver = {
-		 .name = "t6290e_l_axienet",
+		 .name = "t6290_l_axienet",
 		 .of_match_table = axienet_of_match,
 	},
 };
 
 module_platform_driver(axienet_driver);
 
-MODULE_DESCRIPTION("t6290e temporary l_ethernet axienet driver");
+MODULE_DESCRIPTION("t6290 l_ethernet axienet driver");
 MODULE_AUTHOR("Xilinx");
 MODULE_LICENSE("GPL");
